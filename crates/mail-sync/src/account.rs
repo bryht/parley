@@ -918,6 +918,47 @@ impl SyncConnection<'_> {
         Ok(())
     }
 
+    /// 把归档、垃圾邮件或已删除中的一封未读邮件标为已读（在界面中打开时）。
+    /// 服务商确认后从同一邮箱检查点的未读记录中去掉；不是未读时什么也不做。
+    pub fn mark_filed_read(&mut self, dir: &Path, id: &str) -> Result<(), SyncError> {
+        let mut store = self.open_store(dir)?;
+        let mut update = store.begin_folder()?;
+        let key = format!("{id}.eml");
+        if !update
+            .state
+            .filed_unread
+            .values()
+            .any(|set| set.contains(&key))
+        {
+            return Ok(());
+        }
+        match &mut self.provider {
+            Provider::Gmail(config) => {
+                // Gmail 的已读状态属于邮件本身：在它所在的任一个已同步文件夹中修改即可。
+                let (folder, state) = update
+                    .state
+                    .imap
+                    .iter()
+                    .find(|(_, s)| s.files.values().any(|f| *f == key))
+                    .map(|(folder, s)| (folder.clone(), s.clone()))
+                    .ok_or_else(|| {
+                        SyncError::Protocol(
+                            mail_core::i18n::tr("请先同步邮箱", "Sync the mailbox first").into(),
+                        )
+                    })?;
+                crate::gmail::set_folder_read(config, &folder, &state, &key, true)?;
+            }
+            Provider::Outlook(client) => {
+                client.set_read(id, true)?;
+            }
+        }
+        for set in update.state.filed_unread.values_mut() {
+            set.remove(&key);
+        }
+        update.commit()?;
+        Ok(())
+    }
+
     /// 给收件箱或已发送中的一组邮件加上或去掉旗标。服务商确认后更新同一邮箱检查点中的旗标。
     /// 部分邮件失败时，已成功的照常记下，再返回错误。
     pub fn set_flagged(
@@ -1224,6 +1265,48 @@ mod tests {
             .unwrap()
             .sync(dir.path(), true)
             .unwrap();
+    }
+
+    #[test]
+    fn gmail_marks_an_unread_junk_message_read_when_opened() {
+        use mock_servers::{APP_PASSWORD, Folder, Mailbox, imap};
+        let account_mail = Mailbox::new("lin@example.com", "Lin");
+        let n = account_mail
+            .deliver(
+                b"From: spam@example.com\r\nTo: lin@example.com\r\nSubject: Win\r\n\r\nhi".to_vec(),
+            )
+            .unwrap();
+        assert!(account_mail.relocate(n, Folder::Junk));
+        let server = imap::start(account_mail.clone(), "127.0.0.1:0").unwrap();
+        let account = AccountConfig::Gmail {
+            google_oauth: false,
+            aliases: Vec::new(),
+            address: "lin@example.com".into(),
+            mock: Some(format!("127.0.0.1:{}:1", server.port)),
+            days: Some(0),
+        };
+        let credentials = MemoryStore::default();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        account.connect(&credentials, dir, APP_PASSWORD).unwrap();
+        let mut connection = account
+            .connection(&credentials, LoginMode::SavedOnly)
+            .unwrap();
+        let junk = || {
+            mail_store::filed_unread(dir)
+                .unwrap()
+                .remove(&mail_store::SpecialFolder::Junk)
+                .unwrap_or_default()
+        };
+        let key = junk().pop_first().unwrap();
+        let id = key.strip_suffix(".eml").unwrap();
+        connection.mark_filed_read(dir, id).unwrap();
+        assert!(account_mail.snapshot().0[0].seen);
+        assert!(junk().is_empty());
+        // 已经不是未读时什么也不做；同步后仍是已读。
+        connection.mark_filed_read(dir, id).unwrap();
+        connection.sync(dir, false).unwrap();
+        assert!(junk().is_empty());
     }
 
     #[test]

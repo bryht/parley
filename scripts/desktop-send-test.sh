@@ -96,8 +96,8 @@ xdotool mousemove --window "$WID" 1050 95 click 1 key ctrl+a
 xdotool type --delay 20 "casey@example.co"
 check_drafts cc
 xdotool key m
-# 左栏顶部依次是同步栏（邮箱名一行、写信和同步一行，约 78px）和搜索框，第二个对话行在 y=220–276。
-xdotool mousemove --window "$WID" 180 240 click 1
+# 左栏顶部依次是同步栏（邮箱名一行、写信和同步一行，约 78px）、搜索框和旗标筛选开关，第二个对话行在 y=254–310。
+xdotool mousemove --window "$WID" 180 282 click 1
 sleep 1
 xdotool key r
 sleep 1

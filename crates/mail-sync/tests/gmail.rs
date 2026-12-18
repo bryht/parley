@@ -112,12 +112,12 @@ fn unchanged_folders_are_not_searched_again() {
         loaded
     );
 
-    // 服务器上什么都没变：只重新读取收件箱的未读状态和收件箱、已发送的旗标（共三次 SEARCH），
-    // 其他文件夹不再搜索。
+    // 服务器上什么都没变：只重新读取收件箱的未读状态、收件箱和已发送的旗标，以及归档、
+    // 垃圾邮件、已删除的未读状态（共六次 SEARCH），不再搜索各文件夹有哪些邮件。
     let before = mailbox.imap_searches();
     let stats = sync_gmail_to_dir(&config, dir.path()).unwrap();
     assert_eq!((stats.downloaded, stats.removed), (0, 0));
-    assert_eq!(mailbox.imap_searches() - before, 3);
+    assert_eq!(mailbox.imap_searches() - before, 6);
 
     // 已读状态在其他设备上改了：照样读到。
     let first = mailbox
@@ -154,6 +154,21 @@ fn unchanged_folders_are_not_searched_again() {
         "{:?}",
         state.filed
     );
+
+    // 归档中的邮件在其他设备上标为未读：文件夹没有增减，也要读到它的未读状态（文件夹图标的小点）。
+    let archive_unread = || {
+        mail_store::filed_unread(dir.path())
+            .unwrap()
+            .get(&mail_store::SpecialFolder::Archive)
+            .map_or(0, |keys| keys.len())
+    };
+    assert_eq!(archive_unread(), 0);
+    mailbox.set_seen(first, false);
+    sync_gmail_to_dir(&config, dir.path()).unwrap();
+    assert_eq!(archive_unread(), 1);
+    mailbox.set_seen(first, true);
+    sync_gmail_to_dir(&config, dir.path()).unwrap();
+    assert_eq!(archive_unread(), 0);
 
     // 新邮件照常下载。
     mailbox.deliver(b"From: carol@example.com\r\nTo: lin@example.com\r\nSubject: Ping\r\nDate: Sun, 15 Mar 2026 09:00:00 +0000\r\nMessage-ID: <ping2@x>\r\n\r\nhi".to_vec());

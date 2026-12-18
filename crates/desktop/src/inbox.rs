@@ -156,15 +156,6 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
     let keep_top = *scroll_top.peek();
     // 右键菜单：对话序号和鼠标位置。
     let mut menu = use_signal(|| None::<(usize, f64, f64)>);
-    let pinned_count = props
-        .conversations
-        .iter()
-        .filter(|c| {
-            c.messages
-                .iter()
-                .any(|&i| props.flagged.get(i).copied().unwrap_or(false))
-        })
-        .count();
     rsx! {
         section { class: "conv-list",
             "data-keep-top": "{keep_top}",
@@ -209,8 +200,6 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                     if i == props.selected { class.push_str(" selected"); }
                     if unread_count > 0 { class.push_str(" unread"); }
                     if flag_count > 0 { class.push_str(" flagged"); }
-                    // 置顶的最后一个对话下面画一条分隔线。
-                    if flag_count > 0 && i + 1 == pinned_count && pinned_count < props.conversations.len() { class.push_str(" pinned-last"); }
                     if menu().is_some_and(|(m, _, _)| m == i) { class.push_str(" menu-open"); }
                     let extra = c.participants.len().saturating_sub(2);
                     // 这段往来出现在哪些邮箱：按邮箱顺序各一个色点。
@@ -275,7 +264,7 @@ pub fn ConversationList(props: ConversationListProps) -> Element {
                                     span { class: "conv-badges",
                                         if flag_count > 0 {
                                             span { class: "conv-flag", role: "img",
-                                                title: t!("{flag_count} 封有旗标，已置顶", "{flag_count} flagged, pinned to top"),
+                                                title: t!("{flag_count} 封有旗标", "{flag_count} flagged"),
                                                 aria_label: t!("{flag_count} 封有旗标", "{flag_count} flagged"),
                                                 crate::icons::Glyph { icon: crate::icons::Icon::FlagFilled } }
                                         }
@@ -834,7 +823,7 @@ pub fn Timeline(props: TimelineProps) -> Element {
                                     if can_flag {
                                         button { class: if is_flagged { "ghost small icon-button msg-flag-toggle on" } else { "ghost small icon-button msg-flag-toggle" },
                                             disabled: read_disabled,
-                                            title: if is_flagged { tr("取消旗标", "Unflag") } else { tr("加旗标（联系人置顶）", "Flag (pins the person to the top)") },
+                                            title: if is_flagged { tr("取消旗标", "Unflag") } else { tr("加旗标", "Flag") },
                                             aria_label: if is_flagged { t!("取消旗标 · {}", "Unflag · {}", e.subject) } else { t!("加旗标 · {}", "Flag · {}", e.subject) },
                                             "aria-pressed": if is_flagged { "true" } else { "false" },
                                             onclick: move |event| { event.stop_propagation(); props.on_flag.call((i, !is_flagged)) },
@@ -911,6 +900,24 @@ pub fn Timeline(props: TimelineProps) -> Element {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// 搜索框下的旗标筛选开关：点一下只显示加了旗标的邮件，再点一下关掉。
+#[component]
+pub fn FlagFilter(on: bool, disabled: bool, on_toggle: EventHandler<()>) -> Element {
+    rsx! {
+        div { class: "filter-bar",
+            button {
+                class: if on { "filter-toggle on" } else { "filter-toggle" },
+                "aria-pressed": if on { "true" } else { "false" },
+                aria_label: tr("只看加了旗标的邮件", "Show only flagged mail"),
+                disabled,
+                onclick: move |_| on_toggle.call(()),
+                crate::icons::Glyph { icon: if on { crate::icons::Icon::FlagFilled } else { crate::icons::Icon::Flag } }
+                span { {tr("只看旗标", "Flagged")} }
             }
         }
     }

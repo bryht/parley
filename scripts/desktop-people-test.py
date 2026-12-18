@@ -132,7 +132,7 @@ def run(root):
     def scenario():
         wait_for("联系人列表", lambda: len(rows()) == PEOPLE)
         first = rows()[0][1]
-        # 列表可见区域：第一行的左右，从第一行顶端到最后一行可见的底部（窗口 820 高，下面还有文件夹栏）。
+        # 列表可见区域：第一行的左右，从第一行顶端到最后一行可见的底部（窗口 820 高，下面还有一行文件夹图标，约 44px）。
         top = first[1]
         x, width = first[0], first[2]
         shown = [r for _, r in rows() if r[1] + r[3] <= 700]
@@ -146,7 +146,7 @@ def run(root):
             time.sleep(0.2)
         time.sleep(1)
         last = rows()[-1][1]
-        assert last[1] + last[3] <= 720, f"联系人列表没有滚到底：{rows()[-1]}"
+        assert last[1] + last[3] <= 780, f"联系人列表没有滚到底：{rows()[-1]}"
         print("通过：联系人列表滚到了底部")
 
         for n, pick in enumerate(PICKS):

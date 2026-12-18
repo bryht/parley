@@ -139,12 +139,21 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .sync-status-close { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: none; border-radius: 4px; background: transparent; color: var(--faint); cursor: pointer; }
 .sync-status-close:hover { background: var(--hover); color: var(--text); }
 .sync-status-close .icon { width: 12px; height: 12px; }
-.search-bar { position: relative; display: flex; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.search-bar { position: relative; display: flex; gap: 6px; padding: 8px 12px 4px; }
 .search-bar .icon { position: absolute; left: 22px; top: 50%; transform: translateY(-50%); color: var(--faint); pointer-events: none; }
 .search-bar input { flex: 1; min-width: 0; height: 32px; border: 1px solid transparent; border-radius: var(--radius); padding: 0 10px 0 32px; background: var(--hover); }
 .search-bar input:hover { border-color: var(--line); }
 .search-bar input:focus { outline: none; background: var(--panel); border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 .search-bar .ghost.small { align-self: center; }
+/* 搜索框下的旗标筛选开关 */
+.filter-bar { display: flex; gap: 6px; padding: 4px 12px 8px; border-bottom: 1px solid var(--line); }
+.filter-toggle { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: 13px;
+  background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; }
+.filter-toggle svg { width: 14px; height: 14px; }
+.filter-toggle:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.filter-toggle.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+.filter-toggle.on svg { color: var(--flag); }
+.filter-toggle:disabled { cursor: default; opacity: .6; }
 
 .conv-row { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center;
   padding: 9px 12px 9px 14px; cursor: pointer; border-bottom: 1px solid var(--line); }
@@ -173,7 +182,6 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .conv-badges { display: inline-flex; align-items: center; gap: 4px; }
 .conv-flag, .msg-flag { display: inline-flex; color: var(--flag); }
 .conv-flag svg, .msg-flag svg { width: 14px; height: 14px; }
-.conv-row.pinned-last { border-bottom: 1px solid var(--line-strong); }
 .conv-row.menu-open { background: var(--accent-soft); }
 .msg-flag-toggle.on { color: var(--flag); }
 .dir { display: inline-flex; align-items: center; gap: 3px; flex: none; font-size: 11.5px; font-weight: 500; vertical-align: -3px; }
@@ -186,14 +194,19 @@ button.rail-item.active, .rail-item.active { background: var(--accent-soft); col
 .empty-list { flex: 1; padding: 24px 18px; color: var(--muted); font-size: 13px; }
 
 /* 文件夹区 */
-.folder-area { display: flex; flex-direction: column; gap: 1px; padding: 8px; border-top: 1px solid var(--line); background: var(--panel-2); }
-.folder-entry { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 0; border-radius: var(--radius-sm);
-  background: transparent; color: var(--muted); cursor: pointer; text-align: left; }
-.folder-entry > span:nth-child(2) { flex: 1; }
+.folder-area { display: flex; flex-direction: row; align-items: center; gap: 4px; padding: 6px 8px; border-top: 1px solid var(--line); background: var(--panel-2); }
+.folder-entry { position: relative; display: flex; align-items: center; justify-content: center; padding: 7px 10px; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--muted); cursor: pointer; }
 .folder-entry:hover:not(:disabled) { background: var(--hover); color: var(--text); }
-.folder-entry.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.folder-entry.active { background: var(--accent-soft); color: var(--accent-text); }
 .folder-entry:disabled { cursor: default; opacity: .6; }
-.folder-count { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.folder-icon { position: relative; display: flex; }
+.folder-dot { position: absolute; top: -2px; right: -3px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--panel-2); }
+/* 名称平时隐藏，悬停时显示在图标上方。 */
+.folder-label { display: none; position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 20;
+  padding: 3px 8px; border-radius: var(--radius-sm); background: var(--text); color: var(--panel); font-size: 12px; font-weight: 500; white-space: nowrap; pointer-events: none; }
+.folder-entry:first-child .folder-label { left: 0; transform: none; }
+.folder-entry:hover .folder-label, .folder-entry:focus-visible .folder-label { display: block; }
 .folder-title { justify-content: space-between; align-items: center; }
 .folder-status { padding: 0 20px; }
 .folder-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0; }

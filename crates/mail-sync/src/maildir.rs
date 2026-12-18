@@ -94,6 +94,13 @@ pub fn sync_outlook_with_progress(
                     .inbox_unread
                     .get_or_insert_with(Default::default);
             }
+            // 旧检查点没有这个文件夹的未读状态：先列出一遍补上（之后的增量同步只报告变化）。
+            let backfill_filed_unread = special
+                .is_some_and(|s| !update.state.filed_unread.contains_key(&s))
+                && link.is_some();
+            if let Some(special) = special {
+                update.state.filed_unread.entry(special).or_default();
+            }
             let tracks_flags = FLAG_FOLDERS.contains(&folder);
             if tracks_flags && !update.state.flagged.contains_key(folder) {
                 // 旧检查点没有旗标：增量同步只报告以后的变化，先列出已经加了旗标的邮件。
@@ -108,9 +115,20 @@ pub fn sync_outlook_with_progress(
                 };
                 update.state.flagged.insert(folder.to_owned(), flagged);
             }
-            if restore_ids || backfill_unread {
+            if restore_ids || backfill_unread || backfill_filed_unread {
                 // 先恢复不可逆的旧文件名，再用原检查点追回期间的新增与删除。
                 for msg in client.relist_folder(folder)?.upserted {
+                    if backfill_filed_unread
+                        && msg.is_read == Some(false)
+                        && let Some(special) = special
+                    {
+                        update
+                            .state
+                            .filed_unread
+                            .entry(special)
+                            .or_default()
+                            .insert(format!("{}.eml", msg.id));
+                    }
                     if backfill_unread && msg.is_read == Some(false) {
                         update
                             .state
@@ -142,6 +160,15 @@ pub fn sync_outlook_with_progress(
                 {
                     let key = format!("{}.eml", msg.id);
                     let unread = update.state.inbox_unread.as_mut().unwrap();
+                    if seen {
+                        unread.remove(&key);
+                    } else {
+                        unread.insert(key);
+                    }
+                }
+                if let (Some(special), Some(seen)) = (special, msg.is_read) {
+                    let key = format!("{}.eml", msg.id);
+                    let unread = update.state.filed_unread.entry(special).or_default();
                     if seen {
                         unread.remove(&key);
                     } else {
@@ -194,6 +221,9 @@ pub fn sync_outlook_with_progress(
                 }
                 if folder == "drafts" {
                     update.state.draft_keys.as_mut().unwrap().remove(&key);
+                }
+                if let Some(set) = special.and_then(|s| update.state.filed_unread.get_mut(&s)) {
+                    set.remove(&key);
                 }
                 if let Some(set) = update.state.flagged.get_mut(folder) {
                     set.remove(&key);

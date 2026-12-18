@@ -9,6 +9,8 @@ pub enum Icon {
     Mail,
     Calendar,
     Account,
+    /// 收件箱。
+    Inbox,
     Archive,
     Spam,
     Trash,
@@ -81,6 +83,9 @@ impl Icon {
             }
             Icon::Account => {
                 r#"<circle cx="12" cy="8" r="4"/><path d="M4 20.5c.8-3.6 4-5.5 8-5.5s7.2 1.9 8 5.5"/>"#
+            }
+            Icon::Inbox => {
+                r#"<path d="M3.5 13.5h4.5l1.5 2.5h5l1.5-2.5h4.5"/><path d="M6 5h12l2.5 8.5V18a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-4.5z"/>"#
             }
             Icon::Archive => {
                 r#"<rect x="3" y="4" width="18" height="4.5" rx="1.5"/><path d="M5 8.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5M10 12.5h4"/>"#

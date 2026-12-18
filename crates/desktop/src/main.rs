@@ -624,6 +624,20 @@ fn read_unread_states(
         .collect()
 }
 
+/// 各邮箱归档、垃圾邮件和已删除中的未读邮件键；读取失败时当作没有。
+fn read_filed_unread(
+    dirs: &[Option<PathBuf>],
+) -> Vec<std::collections::BTreeMap<mail_store::SpecialFolder, std::collections::BTreeSet<String>>>
+{
+    dirs.iter()
+        .map(|dir| {
+            dir.as_deref()
+                .and_then(|dir| mail_store::filed_unread(dir).ok())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
 #[component]
 fn MailboxSession(
     profiles: Vec<Profile>,
@@ -655,7 +669,8 @@ fn MailboxSession(
     });
     // 邮件和按人归组在同一个 memo 中计算：分成两个 memo 时，同步删掉邮件后其他 memo 可能读到
     // 新邮件列表配旧的归组，序号越界。
-    // 有旗标邮件的对话排在联系人列表最前。旗标和邮件一起参与归组，序号不会错位。
+    // 旗标筛选打开时联系人列表和邮件列表只显示加了旗标的邮件。旗标和邮件一起参与归组，序号不会错位。
+    let mut flag_filter = use_signal(|| false);
     let mut flag_states = use_signal(|| {
         let dirs: Vec<Option<PathBuf>> = collection
             .peek()
@@ -666,11 +681,12 @@ fn MailboxSession(
         read_flag_states(&dirs)
     });
     let mail = use_memo(move || {
-        Messages::pinned(
+        Messages::view(
             &batches.read(),
             &shown.read(),
             &collection.read().me,
             &flag_states.read(),
+            flag_filter(),
         )
     });
     let filed_items = use_memo(move || folders::collect(&filed.read(), &shown.read()));
@@ -723,6 +739,12 @@ fn MailboxSession(
     // 各邮箱的未读状态要打开邮箱数据库、解析同步检查点：在后台线程中读取，读完再更新界面，
     // 同步结束或改了已读状态时不占用界面线程。只有打开窗口时的第一次在这里直接读取。
     let mut unread_states = use_signal(|| read_unread_states(&source_dirs()));
+    let mut filed_unread_states = use_signal(|| read_filed_unread(&source_dirs()));
+    // 有未读邮件的文件夹（归档、垃圾邮件、已删除），在文件夹图标上画小点。
+    let folder_unread = use_memo(move || {
+        let states = filed_unread_states.read();
+        folders::unread_folders(&filed_items.read(), &states)
+    });
     let mut unread_reads = use_signal(|| 0u64);
     use_effect(move || {
         let _ = (revision(), read_revision());
@@ -733,13 +755,17 @@ fn MailboxSession(
         spawn(async move {
             let (tx, rx) = futures_channel::oneshot::channel();
             std::thread::spawn(move || {
-                let _ = tx.send(read_unread_states(&dirs));
+                let _ = tx.send((read_unread_states(&dirs), read_filed_unread(&dirs)));
             });
-            if let Ok(states) = rx.await
+            if let Ok((states, filed_states)) = rx.await
                 && *unread_reads.peek() == ticket
-                && *unread_states.peek() != states
             {
-                unread_states.set(states);
+                if *unread_states.peek() != states {
+                    unread_states.set(states);
+                }
+                if *filed_unread_states.peek() != filed_states {
+                    filed_unread_states.set(filed_states);
+                }
             }
         });
     });
@@ -887,6 +913,59 @@ fn MailboxSession(
             marking.set(false);
         });
     });
+    // 在阅读区打开归档、垃圾邮件或已删除中的未读邮件时标为已读。失败的那封不再自动重试。
+    let mut filed_read_failed = use_signal(|| None::<MessageKey>);
+    use_effect(move || {
+        let Some(key) = folder_pick() else {
+            return;
+        };
+        if syncing() || marking() || dialog().is_some() || filed_read_failed() == Some(key.clone())
+        {
+            return;
+        }
+        let name = format!("{}.eml", key.id);
+        let unread = filed_unread_states
+            .read()
+            .get(key.source)
+            .is_some_and(|m| m.values().any(|set| set.contains(&name)));
+        if !unread {
+            return;
+        }
+        let source = collection.peek().sources[key.source].clone();
+        let (Some(account), Some(dir)) = (source.account, source.directory) else {
+            return;
+        };
+        marking.set(true);
+        spawn(async move {
+            let (tx, rx) = futures_channel::oneshot::channel();
+            let id = key.id.clone();
+            std::thread::spawn(move || {
+                let credentials =
+                    mail_sync::credentials::KeyringStore::for_desktop_account(managed);
+                let result = account
+                    .connection(credentials, LoginMode::Interactive)
+                    .and_then(|mut c| c.mark_filed_read(&dir, &id));
+                let _ = tx.send(result);
+            });
+            match rx.await {
+                Ok(Ok(())) => {
+                    // 先按这次修改去掉小点，不等后台重新读取。
+                    if let Some(states) = filed_unread_states.write().get_mut(key.source) {
+                        for set in states.values_mut() {
+                            set.remove(&name);
+                        }
+                    }
+                    read_revision += 1;
+                }
+                Ok(Err(e)) => {
+                    filed_read_failed.set(Some(key));
+                    sync_status.set(Some(t!("标为已读失败：{e}", "Could not mark as read: {e}")));
+                }
+                Err(_) => filed_read_failed.set(Some(key)),
+            }
+            marking.set(false);
+        });
+    });
     // 浏览到底部的未读邮件逐封自动标为已读；同步或正在修改时等它结束再继续。
     use_effect(move || {
         let busy = syncing() || marking() || dialog().is_some();
@@ -902,27 +981,61 @@ fn MailboxSession(
             set_read.call((index, true));
         }
     });
-    // 换上新的旗标状态：对话顺序随之改变，当前对话留在选中状态。
+    // 当前对话中各邮件的键，用来在重新归组（旗标筛选、旗标改变）后找回这个对话。
+    let selected_keys = move || -> Vec<MessageKey> {
+        let snapshot = mail.peek();
+        snapshot
+            .conversations
+            .get(*selected.peek())
+            .map(|c| {
+                c.messages
+                    .iter()
+                    .map(|&i| snapshot.keys[i].clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // 换上新的旗标状态：旗标筛选打开时对话随之增减，当前对话留在选中状态。
     let mut apply_flags = move |states: Vec<std::collections::BTreeSet<String>>| {
-        let anchor = {
-            let snapshot = mail.peek();
-            snapshot
-                .conversations
-                .get(*selected.peek())
-                .and_then(|c| c.messages.first())
-                .map(|&i| snapshot.keys[i].clone())
-        };
+        let anchor = selected_keys();
         flag_states.set(states);
-        let now = Messages::pinned(
+        let now = Messages::view(
             &batches.peek(),
             &shown.peek(),
             &collection.peek().me,
             &flag_states.peek(),
+            *flag_filter.peek(),
         );
-        if let Some(i) = anchor.and_then(|key| now.conversation_for(&key, &now.conversations)) {
+        if let Some(i) = anchor
+            .iter()
+            .find_map(|key| now.conversation_for(key, &now.conversations))
+        {
             selected.set(i);
         }
     };
+    // 打开或关掉旗标筛选（调用前先保存写信框）。尽量留在当前联系人上，并回到按人列表。
+    let toggle_flag_filter = use_callback(move |()| {
+        let anchor = selected_keys();
+        let on = !*flag_filter.peek();
+        flag_filter.set(on);
+        let now = Messages::view(
+            &batches.peek(),
+            &shown.peek(),
+            &collection.peek().me,
+            &flag_states.peek(),
+            on,
+        );
+        selected.set(
+            anchor
+                .iter()
+                .find_map(|key| now.conversation_for(key, &now.conversations))
+                .unwrap_or(0),
+        );
+        pinned.set(None);
+        focus.set(None);
+        folder_view.set(None);
+        folder_pick.set(None);
+    });
     // 同步结束或改了旗标后在后台重新读取旗标（可能在其他设备上改过）。
     let mut flag_reads = use_signal(|| 0u64);
     use_effect(move || {
@@ -1092,11 +1205,12 @@ fn MailboxSession(
                     batches.write()[key.source] = Arc::new(messages);
                     filed.write()[key.source] = Arc::new(now_filed);
                     if let Some(anchor) = anchor {
-                        let mail = Messages::pinned(
+                        let mail = Messages::view(
                             &batches.peek(),
                             &shown.peek(),
                             &collection.peek().me,
                             &flag_states.peek(),
+                            *flag_filter.peek(),
                         );
                         if let Some(i) = mail.conversation_for(&anchor, &mail.conversations) {
                             selected.set(i);
@@ -1211,11 +1325,12 @@ fn MailboxSession(
                         }
                         // 新下载的邮件会改变对话顺序，按原信重新定位当前对话。
                         if let Some(key) = anchor {
-                            let mail = Messages::pinned(
+                            let mail = Messages::view(
                                 &current,
                                 &shown.peek(),
                                 &collection.peek().me,
                                 &flag_states.peek(),
+                                *flag_filter.peek(),
                             );
                             if let Some(i) = mail.conversation_for(&key, &mail.conversations) {
                                 selected.set(i);
@@ -1343,11 +1458,12 @@ fn MailboxSession(
                             notify::show(&arrived);
                         }
                         if let Some(key) = anchor {
-                            let mail = Messages::pinned(
+                            let mail = Messages::view(
                                 &current,
                                 &shown.peek(),
                                 &collection.peek().me,
                                 &flag_states.peek(),
+                                *flag_filter.peek(),
                             );
                             match mail.conversation_for(&key, &mail.conversations) {
                                 Some(i) => selected.set(i),
@@ -1541,11 +1657,12 @@ fn MailboxSession(
                 "Could not save which mailboxes to show: {e}"
             )));
         }
-        let current = Messages::pinned(
+        let current = Messages::view(
             &batches.peek(),
             &next,
             &collection.peek().me,
             &flag_states.peek(),
+            *flag_filter.peek(),
         );
         match anchor.and_then(|key| current.conversation_for(&key, &current.conversations)) {
             Some(i) => selected.set(i),
@@ -1586,11 +1703,12 @@ fn MailboxSession(
             next[source] = true;
             change_view.call(next);
         }
-        let current = Messages::pinned(
+        let current = Messages::view(
             &batches.peek(),
             &shown.peek(),
             &collection.peek().me,
             &flag_states.peek(),
+            *flag_filter.peek(),
         );
         if let Some(i) = current.conversation_for(&key, &current.conversations) {
             calendar_open.set(false);
@@ -1747,18 +1865,28 @@ fn MailboxSession(
                         compose_disabled: busy || panel.is_some(),
                         on_compose: compose_new,
                     }
+                    if flag_filter() {
+                        inbox::FlagFilter { on: true, disabled: new_busy(),
+                            on_toggle: move |_| {
+                                if syncing() { toggle_flag_filter.call(()); return; }
+                                spawn(async move { if save_empty_editor(false).await { toggle_flag_filter.call(()); } });
+                            } }
+                    }
                     if let Some(folder) = folder_view() {
                         folders::FolderList { folder, items: items.clone(), picked: folder_pick(), origins: source_labels.clone(), me: collection.peek().me.clone(),
                             on_pick: move |k| folder_pick.set(Some(k)),
                             on_close: move |_| { folder_view.set(None); folder_pick.set(None); } }
+                    } else if flag_filter() {
+                        div { class:"empty-list", {tr("没有加旗标的邮件。再点一次“只看旗标”显示全部邮件。", "No flagged messages. Click “Flagged” again to show all mail.")} }
                     } else {
                         div { class:"empty-list", {tr("还没有对话。收到或发出的邮件会按联系人列在这里。", "No conversations yet. Mail you send and receive is listed here by person.")} }
                     }
                     SyncStatus { status: sync_status(), syncing: syncing(), on_dismiss: move |_| sync_status.set(None) }
                     folders::FolderNav { items: items.clone(), active: folder_view(), disabled: new_busy(),
+                        unread: folder_unread(),
                         on_open: move |folder| { folder_view.set(folder); folder_pick.set(None); } }
                 }
-                if !calendar_open() && folder_view().is_none() && panel.is_none() {
+                if !calendar_open() && folder_view().is_none() && panel.is_none() && !flag_filter() {
                     newmsg::EmptyInbox { sources:collection.peek().sources.clone(), revision:revision(), busy,
                         on_new:move |_|empty_compose(Default::default()),
                         on_resume:move |entry|compose.set(Some(newmsg::Compose::resume(entry))) }
@@ -1798,6 +1926,7 @@ fn MailboxSession(
         MailboxView {
             unread:flags, drafts: drafted(), read_error, on_read:move |change|set_read.call(change), read_busy: marking(),
             flagged: flagged(), on_flag: move |change| set_flagged.call(change),
+            flag_filter: flag_filter(), on_flag_filter: move |_| toggle_flag_filter.call(()), folder_unread: folder_unread(),
             key: "{key.source}:{editor_revision}:{key.id}", active, saved, load_error, source, origins, me:collection.peek().me.clone(),
             cli_draft: initial(),
             conversations: mail.read().conversations.clone(), emails: mail.read().emails.clone(), keys: mail.read().keys.clone(), active_id: key.id.clone(),
@@ -1910,6 +2039,12 @@ fn MailboxView(
     flagged: Vec<bool>,
     /// 给一组邮件加上（`true`）或去掉（`false`）旗标。
     on_flag: EventHandler<(Vec<usize>, bool)>,
+    /// 旗标筛选是否打开：联系人列表和邮件列表只显示加了旗标的邮件。
+    flag_filter: bool,
+    /// 打开或关掉旗标筛选；调用前先保存写信框。
+    on_flag_filter: EventHandler<()>,
+    /// 有未读邮件的文件夹，在文件夹图标上画小点。
+    folder_unread: Vec<mail_store::SpecialFolder>,
     selected: usize,
     contact_scroll_top: Signal<f64>,
     timeline_place: Signal<inbox::TimelinePlace>,
@@ -2612,6 +2747,17 @@ fn MailboxView(
                         button { class: "ghost small", onclick: move |_| { search_query.set(String::new()); search_input += 1; }, {tr("清除", "Clear")} }
                     }
                 }
+                inbox::FlagFilter { on: flag_filter, disabled: sending() || ai_busy() || new_busy(),
+                    on_toggle: move |_| {
+                        spawn(async move {
+                            if save_editors(false).await {
+                                on_flag_filter.call(());
+                            } else {
+                                save_error.set(Some(tr("保存当前草稿失败，未切换旗标筛选", "Could not save the current draft, so the flag filter was not changed").into()));
+                            }
+                        });
+                    },
+                }
                 if let Some(folder) = folder_view() {
                     folders::FolderList {
                         folder, items: filed_items.clone(), picked: folder_pick(), origins: source_labels.clone(), me: me.peek().clone(),
@@ -2656,6 +2802,7 @@ fn MailboxView(
                 SyncStatus { status: sync_status.clone(), syncing, on_dismiss: on_dismiss_status }
                 if !args.selftest {
                     folders::FolderNav { items: filed_items.clone(), active: folder_view(),
+                        inbox_unread: unread.iter().any(|&u| u), unread: folder_unread.clone(),
                         disabled: sending() || ai_busy() || new_busy(),
                         on_open: move |folder| { folder_view.set(folder); folder_pick.set(None); } }
                 }

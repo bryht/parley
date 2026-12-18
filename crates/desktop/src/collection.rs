@@ -73,15 +73,19 @@ impl Messages {
         result
     }
 
-    /// 合并、归组，并把有旗标邮件的对话排在最前。`flagged` 按来源邮箱给出加了旗标的邮件键。
-    pub fn pinned<B: AsRef<Batch>>(
+    /// 合并、归组；`only_flagged` 时只留下加了旗标的邮件（旗标筛选），没有旗标邮件的对话不显示。
+    /// `flagged` 按来源邮箱给出加了旗标的邮件键。`emails` 和 `keys` 不受筛选影响，序号不变。
+    pub fn view<B: AsRef<Batch>>(
         batches: &[B],
         shown: &[bool],
         me: &[String],
         flagged: &[BTreeSet<String>],
+        only_flagged: bool,
     ) -> Self {
         let mut result = Self::grouped(batches, shown, me);
-        result.pin_flagged(flagged);
+        if only_flagged {
+            result.keep_flagged(flagged);
+        }
         result
     }
 
@@ -94,13 +98,44 @@ impl Messages {
         })
     }
 
-    /// 有旗标邮件的对话排在最前，其余在后，两部分各自保持按最近往来的顺序。
-    pub fn pin_flagged(&mut self, flagged: &[BTreeSet<String>]) {
-        if flagged.iter().all(BTreeSet::is_empty) {
-            return;
-        }
-        let mut convs = (*self.conversations).clone();
-        convs.sort_by_cached_key(|c| !c.messages.iter().any(|&i| self.is_flagged(i, flagged)));
+    /// 每个对话只留下加了旗标的邮件，去掉不剩邮件的对话；顺序不变。
+    pub fn keep_flagged(&mut self, flagged: &[BTreeSet<String>]) {
+        let convs: Vec<Conversation> = self
+            .conversations
+            .iter()
+            .filter_map(|c| {
+                let messages: Vec<usize> = c
+                    .messages
+                    .iter()
+                    .copied()
+                    .filter(|&i| self.is_flagged(i, flagged))
+                    .collect();
+                if messages.is_empty() {
+                    return None;
+                }
+                let threads = c
+                    .threads
+                    .iter()
+                    .filter_map(|t| {
+                        let kept: Vec<usize> = t
+                            .messages
+                            .iter()
+                            .copied()
+                            .filter(|i| messages.contains(i))
+                            .collect();
+                        (!kept.is_empty()).then(|| conversation::Thread {
+                            messages: kept,
+                            ..t.clone()
+                        })
+                    })
+                    .collect();
+                Some(Conversation {
+                    messages,
+                    threads,
+                    ..c.clone()
+                })
+            })
+            .collect();
         self.conversations = Arc::new(convs);
     }
 
@@ -310,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn flagged_conversations_are_pinned_on_top_in_their_original_order() {
+    fn flag_filter_keeps_only_flagged_messages_in_their_original_order() {
         let me: Vec<String> = vec!["one@example.com".into(), "two@example.com".into()];
         let batches = [
             vec![
@@ -328,23 +363,38 @@ mod tests {
         };
         let order = people(&plain);
         assert_eq!(order.len(), 3);
-        // 没有旗标时顺序不变。
-        assert_eq!(people(&Messages::pinned(&batches, &[], &me, &[])), order);
-        // 第二个邮箱的 kim 和第一个邮箱的 alex 有旗标：两人排在前面，彼此保持原来的先后。
+        // 不筛选时与普通归组相同。
+        assert_eq!(
+            people(&Messages::view(&batches, &[], &me, &[], false)),
+            order
+        );
+        // 第二个邮箱的 kim 和第一个邮箱的 alex 有旗标：筛选后只剩这两人，保持原来的先后。
         let flagged = [
             BTreeSet::from(["b.eml".to_owned()]),
             BTreeSet::from(["c.eml".to_owned()]),
         ];
-        let pinned = Messages::pinned(&batches, &[], &me, &flagged);
+        let filtered = Messages::view(&batches, &[], &me, &flagged, true);
         let expected: Vec<String> = order
             .iter()
             .filter(|a| *a != "maya@example.com")
             .cloned()
-            .chain(["maya@example.com".to_owned()])
             .collect();
-        assert_eq!(people(&pinned), expected);
-        assert!(pinned.is_flagged(2, &flagged));
-        assert!(!pinned.is_flagged(0, &flagged));
+        assert_eq!(people(&filtered), expected);
+        assert_eq!(filtered.emails.len(), 3);
+        assert!(
+            filtered
+                .conversations
+                .iter()
+                .all(|c| c.messages.iter().all(|&i| filtered.is_flagged(i, &flagged)))
+        );
+        assert!(filtered.is_flagged(2, &flagged));
+        assert!(!filtered.is_flagged(0, &flagged));
+        // 没有旗标时筛选结果为空。
+        assert!(
+            Messages::view(&batches, &[], &me, &[], true)
+                .conversations
+                .is_empty()
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! 左栏底部的文件夹区：归档、垃圾邮件和已删除（PLAN 第 2 节“文件夹”）。
+//! 左栏底部的文件夹区：收件箱、归档、垃圾邮件和已删除（PLAN 第 2 节“文件夹”）。
 //! 这里的邮件不参与按人归组；可以查看原文，并移回收件箱。
 use crate::collection::{FiledBatch, MessageKey};
 use crate::icons::{Glyph, Icon};
@@ -7,6 +7,7 @@ use crate::mail_html;
 use dioxus::prelude::*;
 use mail_core::{Email, Mailbox};
 use mail_store::SpecialFolder;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
@@ -64,31 +65,77 @@ fn list(v: &[Mailbox]) -> String {
         .join(", ")
 }
 
-/// 三个文件夹入口，再点一次当前入口回到按人列表。
+/// 有未读邮件的文件夹。`states` 按来源邮箱给出各文件夹的未读邮件键；只算仍在文件夹区中的邮件。
+pub fn unread_folders(
+    items: &[Item],
+    states: &[BTreeMap<SpecialFolder, BTreeSet<String>>],
+) -> Vec<SpecialFolder> {
+    SpecialFolder::ALL
+        .into_iter()
+        .filter(|&folder| {
+            items.iter().any(|i| {
+                i.folder == folder
+                    && states
+                        .get(i.key.source)
+                        .and_then(|m| m.get(&folder))
+                        .is_some_and(|set| set.contains(&format!("{}.eml", i.key.id)))
+            })
+        })
+        .collect()
+}
+
+/// 左栏底部一横排的小图标：收件箱（按人列表）、归档、垃圾邮件、已删除。
+/// 平时只显示图标，鼠标悬停时显示名称；有未读邮件时图标右上角有小点。
 #[component]
 pub fn FolderNav(
     items: Vec<Item>,
     active: Option<SpecialFolder>,
+    /// 收件箱（显示中的邮箱）有未读邮件。
+    #[props(default)]
+    inbox_unread: bool,
+    /// 有未读邮件的文件夹。
+    #[props(default)]
+    unread: Vec<SpecialFolder>,
     disabled: bool,
     on_open: EventHandler<Option<SpecialFolder>>,
 ) -> Element {
+    let inbox_current = active.is_none();
+    let inbox_label = tr("收件箱", "Inbox");
     rsx! {
         nav { class: "folder-area", aria_label: tr("文件夹", "Folders"),
+            button {
+                key: "inbox",
+                class: if inbox_current { "folder-entry active" } else { "folder-entry" },
+                aria_pressed: "{inbox_current}",
+                aria_label: if inbox_unread { t!("{inbox_label}，有未读邮件", "{inbox_label}, has unread messages") } else { inbox_label.to_string() },
+                disabled,
+                onclick: move |_| on_open.call(None),
+                span { class: "folder-icon",
+                    Glyph { icon: Icon::Inbox }
+                    if inbox_unread { span { class: "folder-dot" } }
+                }
+                span { class: "folder-label", aria_hidden: "true", "{inbox_label}" }
+            }
             for folder in SpecialFolder::ALL {
                 {
                     let count = items.iter().filter(|i| i.folder == folder).count();
                     let current = active == Some(folder);
+                    let has_unread = unread.contains(&folder);
+                    let label = folder.label();
+                    let tip = if count > 0 { format!("{label} · {count}") } else { label.to_string() };
                     rsx! {
                         button {
-                            key: "{folder.label()}",
+                            key: "{label}",
                             class: if current { "folder-entry active" } else { "folder-entry" },
                             aria_pressed: "{current}",
-                            aria_label: t!("{}，{count} 封", "{}, {count} messages", folder.label()),
+                            aria_label: if has_unread { t!("{label}，{count} 封，有未读邮件", "{label}, {count} messages, has unread messages") } else { t!("{label}，{count} 封", "{label}, {count} messages") },
                             disabled,
-                            onclick: move |_| on_open.call(if current { None } else { Some(folder) }),
-                            Glyph { icon: folder_icon(folder) }
-                            span { "{folder.label()}" }
-                            if count > 0 { span { class: "folder-count", "{count}" } }
+                            onclick: move |_| on_open.call(Some(folder)),
+                            span { class: "folder-icon",
+                                Glyph { icon: folder_icon(folder) }
+                                if has_unread { span { class: "folder-dot" } }
+                            }
+                            span { class: "folder-label", aria_hidden: "true", "{tip}" }
                         }
                     }
                 }
@@ -115,7 +162,7 @@ pub fn FolderList(
         section { class: "conv-list", id: "ld-folder-list", aria_label: "{title}",
             div { class: "conv-list-title folder-title",
                 span { "{title}" }
-                button { class: "ghost small", onclick: move |_| on_close.call(()), {tr("返回按人列表", "Back to people")} }
+                button { class: "ghost small", onclick: move |_| on_close.call(()), {tr("返回收件箱", "Back to inbox")} }
             }
             if rows.is_empty() {
                 p { class: "search-empty", {t!("“{}”中没有已同步的邮件。", "No synced messages in {}.", folder.label())} }
@@ -237,6 +284,35 @@ mod tests {
             format!("From: maya@example.com\r\nTo: lin@example.com\r\nSubject: {subject}\r\nDate: {date}\r\n\r\nx").as_bytes(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn unread_dot_only_for_messages_still_in_the_folder() {
+        let items = collect(
+            &[vec![
+                (
+                    SpecialFolder::Junk,
+                    email("spam", "Mon, 2 Mar 2026 09:00:00 +0000"),
+                    "j".into(),
+                ),
+                (
+                    SpecialFolder::Trash,
+                    email("old", "Mon, 2 Mar 2026 09:00:00 +0000"),
+                    "t".into(),
+                ),
+            ]],
+            &[],
+        );
+        let states = vec![BTreeMap::from([
+            (SpecialFolder::Junk, BTreeSet::from(["j.eml".to_owned()])),
+            // 已不在“归档”中的邮件不算。
+            (
+                SpecialFolder::Archive,
+                BTreeSet::from(["gone.eml".to_owned()]),
+            ),
+        ])];
+        assert_eq!(unread_folders(&items, &states), vec![SpecialFolder::Junk]);
+        assert!(unread_folders(&items, &[]).is_empty());
     }
 
     #[test]

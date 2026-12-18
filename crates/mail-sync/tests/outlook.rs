@@ -99,6 +99,58 @@ fn outlook_login_and_incremental_sync() {
         0
     );
 
+    // 归档、垃圾邮件和已删除的未读状态：旧检查点没有，同步时补上；之后随增量同步更新。
+    let filed_unread = || -> std::collections::BTreeSet<String> {
+        mail_store::filed_unread(dir.path())
+            .unwrap()
+            .into_values()
+            .flatten()
+            .collect()
+    };
+    assert!(filed_unread().is_empty());
+    let junk_n = mailbox
+        .deliver(b"From: spam@example.com\r\nTo: lin@example.com\r\nSubject: Win\r\nDate: Sun, 15 Mar 2026 09:00:00 +0000\r\nMessage-ID: <win@x>\r\n\r\nhi".to_vec())
+        .unwrap();
+    assert!(mailbox.relocate(junk_n, mock_servers::Folder::Junk));
+    assert!(mailbox.set_seen(junk_n, false));
+    sync_outlook_to_dir(&mut client, dir.path()).unwrap();
+    let junk = mailbox
+        .snapshot()
+        .0
+        .into_iter()
+        .find(|m| m.n == junk_n)
+        .unwrap();
+    let expected: std::collections::BTreeSet<String> = mailbox
+        .snapshot()
+        .0
+        .iter()
+        .filter(|m| {
+            matches!(
+                m.folder,
+                mock_servers::Folder::Archive
+                    | mock_servers::Folder::Junk
+                    | mock_servers::Folder::Trash
+            ) && !m.seen
+                && !m.deleted
+        })
+        .map(|m| format!("{}.eml", m.graph_id()))
+        .collect();
+    assert_eq!(
+        expected,
+        std::collections::BTreeSet::from([format!("{}.eml", junk.graph_id())])
+    );
+    assert_eq!(filed_unread(), expected);
+    mailbox.set_seen(junk.n, true);
+    sync_outlook_to_dir(&mut client, dir.path()).unwrap();
+    assert!(filed_unread().is_empty());
+    // 删掉的未读邮件不再留在未读记录中。
+    mailbox.set_seen(junk.n, false);
+    sync_outlook_to_dir(&mut client, dir.path()).unwrap();
+    assert_eq!(filed_unread().len(), 1);
+    assert!(mailbox.delete(junk.n));
+    sync_outlook_to_dir(&mut client, dir.path()).unwrap();
+    assert!(filed_unread().is_empty());
+
     let inbox = mailbox
         .snapshot()
         .0
